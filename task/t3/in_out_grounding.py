@@ -62,6 +62,9 @@ USER_PROMPT = """## CONTEXT:
 
 
 llm_client = ChatOpenAI(
+    temperature=0.0,
+    model='gpt-5-nano',
+    api_key=SecretStr(OPENAI_API_KEY)
     #TODO:
     # temperature=0.0
     # model='gpt-5-nano'
@@ -87,7 +90,9 @@ def format_user_document(user: dict[str, Any]) -> str:
     #   About user: {about_me}
     # ---
     # Th
-    raise NotImplementedError
+    user_id = user.get("id", "N/A")
+    about_me = user.get("about_me", "N/A")
+    return f"User:\n  id: {user_id}\n  About user: {about_me}\n"
 
 
 class InputGrounder:
@@ -107,6 +112,24 @@ class InputGrounder:
     async def initialize_vectorstore(self, batch_size: int = 50):
         """Initialize vectorstore with all current users."""
         print("🔍 Loading all users for initial vectorstore...")
+        all_users = self.user_client.get_all_users()
+        print(f"↗️ Creating embeddings and vectorstore for {len(all_users)} users...")
+
+        documents = []
+        for user in all_users:
+            content = format_user_document(user)
+            documents.append(Document(id=str(user["id"]), page_content=content))
+        batches = [documents[i:i + batch_size] for i in range(0, len(documents), batch_size)]
+        self.vectorstore = Chroma(
+            collection_name="users",
+            embedding_function=self.embeddings
+        )
+        tasks = []
+        for batch in batches:
+            tasks.append(self.vectorstore.aadd_documents(batch))
+        await asyncio.gather(*tasks)
+        print("✅ Vectorstore is ready.")
+
         #TODO:
         # 1. Get all users (use UserClient)
         # 2. Iterate through users and prepare array of Document with: `[Document(id=user.get('id'), page_content=format_user_document(user)) for user in users]`
@@ -119,7 +142,6 @@ class InputGrounder:
         #           - embedding_function=self.embeddings
         #       - Prepare tasks array: iterate through batches and call `self.vectorstore.aadd_documents(batch)`
         #       - Gather tasks: `await asyncio.gather(*tasks)`
-        raise NotImplementedError
 
     async def retrieve_context(self, query: str, k: int = 100, score: float = 0.2) -> str:
         """Retrieve context, with optional automatic vectorstore update."""
@@ -130,7 +152,13 @@ class InputGrounder:
         # 4. Iterate through retrieved relevant docs (pay attention that its tuple (doc, relevance_score)) and:
         #       - add doc page content to `context_parts` and then `print(f"Retrieved (Score: {relevance_score:.3f}): {doc.page_content}")`
         # 5. Return joined context from `context_parts` with `\n\n` spliterator (to enhance readability)
-        raise NotImplementedError
+        await self._update_vectorstore()
+        relevant_docs = self.vectorstore.similarity_search_with_relevance_scores(query, k=k)
+        context_parts = []
+        for doc, relevance_score in relevant_docs:
+            context_parts.append(doc.page_content)
+            print(f"Retrieved (Score: {relevance_score:.3f}): {doc.page_content}")
+        return "\n\n".join(context_parts)
 
     async def _update_vectorstore(self):
         #TODO:
@@ -147,11 +175,25 @@ class InputGrounder:
         # 9. Prepare new Documents:
         #       - Iterate through new user ids and create array with Documents: `Document(id=user_id, page_content=format_user_document(users_dict[user_id]))`
         # 10. Id new documents are present then save them to vectorstore
-        raise NotImplementedError
+        all_users = self.user_client.get_all_users()
+        vectorstore_data = self.vectorstore.get()
+        vectorstore_ids_set = set(str(user_id) for user_id in vectorstore_data.get("ids", []))
+        users_dict = {str(user.get('id')): user for user in all_users}
+        users_ids_set = set(users_dict.keys())
+        ids_to_add = users_ids_set - vectorstore_ids_set
+        ids_to_delete = vectorstore_ids_set - users_ids_set
+        if ids_to_delete:
+            await self.vectorstore.adelete(ids=list(ids_to_delete))
+        new_documents = [
+            Document(id=user_id, page_content=format_user_document(users_dict[user_id]))
+            for user_id in ids_to_add
+        ]
+        if new_documents:
+            await self.vectorstore.aadd_documents(new_documents)
 
     def augment_prompt(self, query: str, context: str) -> str:
         # TODO: Make augmentation for USER_PROMPT via `format` method
-        raise NotImplementedError
+        return USER_PROMPT.format(context=context, query=query)
 
     def generate_answer(self, augmented_prompt: str) -> GroupingResults:
         #TODO:
@@ -162,7 +204,14 @@ class InputGrounder:
         # 3. Generate `prompt`: `ChatPromptTemplate.from_messages(messages=messages).partial(format_instructions=parser.get_format_instructions())`
         # 4. Invoke it: `(prompt | llm_client | parser).invoke({})` as `grouping_results: GroupingResults`
         # 5. return grouping_results
-        raise NotImplementedError
+        parser = PydanticOutputParser(pydantic_object=GroupingResults)
+        messages = [
+            SystemMessagePromptTemplate.from_template(template=SYSTEM_PROMPT),
+            HumanMessage(content=augmented_prompt)
+        ]
+        prompt = ChatPromptTemplate.from_messages(messages=messages).partial(format_instructions=parser.get_format_instructions())
+        grouping_results: GroupingResults = (prompt | self.llm_client | parser).invoke({})
+        return grouping_results
 
 
 class OutputGrounder:
@@ -178,14 +227,19 @@ class OutputGrounder:
         # JFYI:
         # This is quite simple output grounding (just to verify that such user exist), in reality we would probably
         # ground the hobbies and some other actions.
-        raise NotImplementedError
+        for grouping_result in grouping_results.grouping_results:
+            print(f"Hobby: {grouping_result.hobby}")
+            users = await self._find_users(grouping_result.user_ids)
+            for user in users:
+                print(user)
+            print("\n")
 
     async def _find_users(self, ids: list[int]) -> list[dict[str, Any]]:
         async def safe_get_user(user_id: int) -> Optional[dict[str, Any]]:
             try:
                 #TODO:
                 # Get user by id (it is async method)
-                raise NotImplementedError
+                return await self.user_client.get_user(user_id)
             except Exception as e:
                 if "404" in str(e):
                     print(f"User with ID {user_id} is absent (404)")
@@ -195,7 +249,9 @@ class OutputGrounder:
         #TODO:
         # 1. Prepare task array to get users and gather results
         # 2. Filter results and provide users that is not None
-        raise NotImplementedError
+        tasks = [safe_get_user(user_id) for user_id in ids]
+        results = await asyncio.gather(*tasks)
+        return [user for user in results if user is not None]
 
 
 async def main():
@@ -204,6 +260,9 @@ async def main():
         # model='text-embedding-3-small'
         # api_key=SecretStr(OPENAI_API_KEY)
         # dimensions=384
+        model='text-embedding-3-small',
+        api_key=SecretStr(OPENAI_API_KEY),
+        dimensions=384
     )
     output_grounder = OutputGrounder()
 
@@ -222,7 +281,10 @@ async def main():
             # 2. Make augmentation
             # 3. Generate answer
             # 4. Make output grounding
-            raise NotImplementedError
+            context = await rag.retrieve_context(user_question, k=100, score=0.2)
+            augmented_prompt = rag.augment_prompt(user_question, context)
+            grouping_results = rag.generate_answer(augmented_prompt)
+            await output_grounder.ground_response(grouping_results)
 
 
 if __name__ == "__main__":

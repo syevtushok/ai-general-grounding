@@ -7,10 +7,8 @@ from langchain_openai import ChatOpenAI
 from openai import BaseModel
 from pydantic import SecretStr, Field
 from task._constants import OPENAI_API_KEY
+from task.t1.no_grounding import join_context
 from task.user_client import UserClient
-
-#TODO:
-# Before implementation open the `api_based_grounding.png` to see the flow of app
 
 QUERY_ANALYSIS_PROMPT = """You are a query analysis system that extracts search parameters from user questions about users.
 
@@ -78,10 +76,9 @@ class SearchRequests(BaseModel):
 
 
 llm_client = ChatOpenAI(
-    #TODO:
-    # temperature=0.0
-    # model='gpt-5-nano'
-    # api_key=SecretStr(OPENAI_API_KEY)
+    temperature=0.2,
+    model='gpt-4-turbo',
+    api_key=SecretStr(OPENAI_API_KEY)
 )
 
 user_client = UserClient()
@@ -89,43 +86,42 @@ user_client = UserClient()
 
 def retrieve_context(user_question: str) -> list[dict[str, Any]]:
     """Extract search parameters from user query and retrieve matching users."""
-    #TODO:
-    # 1. Create PydanticOutputParser with `pydantic_object=SearchRequests` as `parser`
-    # 2. Create messages array with:
-    #       - SystemMessagePromptTemplate.from_template(template=QUERY_ANALYSIS_PROMPT)
-    #       - HumanMessage(content=user_question)
-    # 3. Generate `prompt`: `ChatPromptTemplate.from_messages(messages=messages).partial(format_instructions=parser.get_format_instructions())`
-    # 4. Invoke it: `(prompt | llm_client | parser).invoke({})` as `search_requests: SearchRequests` (you are using LCEL)
-    # 5. If `search_requests` has `search_request_parameters`:
-    #       - create `requests_dict`
-    #       - iterate through `search_requests.search_request_parameters` and:
-    #           - add to `requests_dict` the `search_request.search_field.value` as key and `search_request.search_value` as value
-    #       - print `requests_dict`
-    #       - search users (**requests_dict) with `user_client`
-    #       - return users that you found
-    # 6. Otherwise print 'No specific search parameters found!' and return empty array
-    raise NotImplementedError
+    parser = PydanticOutputParser(pydantic_object=SearchRequests)
+    messages = [
+        SystemMessagePromptTemplate.from_template(template=QUERY_ANALYSIS_PROMPT),
+        HumanMessage(content=user_question)
+    ]
+    prompt = ChatPromptTemplate.from_messages(messages=messages).partial(format_instructions=parser.get_format_instructions())
+    search_requests: SearchRequests = (prompt | llm_client | parser).invoke({})
+    if search_requests.search_request_parameters:
+        requests_dict = {}
+        for search_request in search_requests.search_request_parameters:
+            requests_dict[search_request.search_field.value] = search_request.search_value
+        print(f"Search parameters extracted: {requests_dict}")
+        users = user_client.search_users(**requests_dict)
+        return users
+    else:
+        print("No specific search parameters found!")
+        return []
 
 
 def augment_prompt(user_question: str, context: list[dict[str, Any]]) -> str:
     """Combine user query with retrieved context into a formatted prompt."""
-    #TODO:
-    # 1. Prepare context from users JSONs in the same way as in `no_grounding.py` `join_context` method (collect as one string)
-    # 2. Make augmentation: ` USER_PROMPT.format(context=context_str, query=user_question)`
-    # 3. print augmented prompt
-    # 3. return augmented prompt
-    raise NotImplementedError
+    joined_context = join_context(context)
+    augmented_prompt = USER_PROMPT.format(context=joined_context, query=user_question)
+    print("Augmented Prompt:")
+    print(augmented_prompt)
+    return augmented_prompt
 
 
 def generate_answer(augmented_prompt: str) -> str:
     """Generate final answer using the augmented prompt."""
-    #TODO:
-    # 1. Create messages array with:
-    #       - SystemMessage(content=SYSTEM_PROMPT)
-    #       - HumanMessage(content=augmented_prompt)
-    # 2. Generate response `llm_client.invoke(messages)`
-    # 3. Return response content
-    raise NotImplementedError
+    messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(content=augmented_prompt)
+    ]
+    response = llm_client.invoke(messages)
+    return response.content
 
 
 def main():
@@ -140,13 +136,14 @@ def main():
         if user_question:
             if user_question.lower() in ['quit', 'exit']:
                 break
-            #TODO:
-            # 1. retrieve context
-            # 2. if context is present:
-            #       - make augmentation
-            #       - generate answer with augmented prompt
-            # 3. Otherwise print `No relevant information found`
-    raise NotImplementedError
+            context = retrieve_context(user_question)
+            if context:
+                augmented_prompt = augment_prompt(user_question, context)
+                answer = generate_answer(augmented_prompt)
+                print("Final Answer:")
+                print(answer)
+            else:
+                print("No relevant information found.")
 
 
 if __name__ == "__main__":
